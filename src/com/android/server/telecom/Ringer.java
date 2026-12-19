@@ -31,6 +31,7 @@ import android.content.Context;
 import android.content.res.Resources;
 import android.media.AudioAttributes;
 import android.media.AudioManager;
+import android.media.MediaRecorder;
 import android.media.Ringtone;
 import android.media.RingtoneManager;
 import android.media.Utils;
@@ -307,6 +308,14 @@ public class Ringer {
                 // mean the call would start ringing again.
                 Log.i(this, "startRinging called for non-ringing foreground callid=%s",
                         foregroundCall.getId());
+                return false;
+            }
+
+            // Keep incoming call alerts out of video recordings.
+            if (mContext.getSystemService(AudioManager.class).getActiveRecordingConfigurations()
+                    .stream().anyMatch(configuration -> configuration.getClientAudioSource()
+                            == MediaRecorder.AudioSource.CAMCORDER)) {
+                Log.addEvent(foregroundCall, LogUtils.Events.SKIP_RINGING, "Video recording active");
                 return false;
             }
 
