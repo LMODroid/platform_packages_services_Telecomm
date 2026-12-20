@@ -31,6 +31,7 @@ import android.content.Context;
 import android.content.res.Resources;
 import android.media.AudioAttributes;
 import android.media.AudioManager;
+import android.media.AudioRecordingConfiguration;
 import android.media.MediaRecorder;
 import android.media.Ringtone;
 import android.media.RingtoneManager;
@@ -66,6 +67,7 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
@@ -281,6 +283,14 @@ public class Ringer {
         mFlags = featureFlags;
         mRingtoneVibrationSupported = mContext.getResources().getBoolean(
                 com.android.internal.R.bool.config_ringtoneVibrationSettingsSupported);
+        mAudioManager.registerAudioRecordingCallback(new AudioManager.AudioRecordingCallback() {
+            @Override
+            public void onRecordingConfigChanged(List<AudioRecordingConfiguration> configs) {
+                if (isVideoRecording(configs)) {
+                    stopRinging();
+                }
+            }
+        }, getHandler());
     }
 
     @VisibleForTesting
@@ -312,9 +322,7 @@ public class Ringer {
             }
 
             // Keep incoming call alerts out of video recordings.
-            if (mContext.getSystemService(AudioManager.class).getActiveRecordingConfigurations()
-                    .stream().anyMatch(configuration -> configuration.getClientAudioSource()
-                            == MediaRecorder.AudioSource.CAMCORDER)) {
+            if (isVideoRecording(mAudioManager.getActiveRecordingConfigurations())) {
                 Log.addEvent(foregroundCall, LogUtils.Events.SKIP_RINGING, "Video recording active");
                 return false;
             }
@@ -540,10 +548,21 @@ public class Ringer {
                 }
             };
             deferBlockOnRingingFuture = true;  // Run in vibrationLogic.
-            if (ringtoneInfoSupplier != null) {
-                mRingtonePlayer.play(ringtoneInfoSupplier, afterRingtoneLogic, isHfpDeviceAttached);
-            } else {
-                afterRingtoneLogic.accept(/* ringtoneUri, ringtone = */ null, /* stopped= */ false);
+            synchronized (mLock) {
+                // Recording may have started while the ringtone was being prepared. Serialize
+                // this check and playback with stopRinging() from the recording callback.
+                if (isVideoRecording(mAudioManager.getActiveRecordingConfigurations())) {
+                    stopRinging();
+                    deferBlockOnRingingFuture = false;
+                    return false;
+                }
+                if (ringtoneInfoSupplier != null) {
+                    mRingtonePlayer.play(ringtoneInfoSupplier, afterRingtoneLogic,
+                            isHfpDeviceAttached);
+                } else {
+                    afterRingtoneLogic.accept(/* ringtoneUri, ringtone = */ null,
+                            /* stopped= */ false);
+                }
             }
 
             // shouldAcquireAudioFocus is meant to be true, but that check is deferred to here
@@ -557,6 +576,11 @@ public class Ringer {
                 mBlockOnRingingFuture.complete(null);
             }
         }
+    }
+
+    private static boolean isVideoRecording(List<AudioRecordingConfiguration> configs) {
+        return configs.stream().anyMatch(configuration -> configuration.getClientAudioSource()
+                == MediaRecorder.AudioSource.CAMCORDER);
     }
 
     private boolean useCustomVibration(@NonNull Call foregroundCall) {
